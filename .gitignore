@@ -12,6 +12,7 @@ venv/
 env/
 
 # Generated outputs
+output/
 outputs/
 obsidian_attachments/
 
