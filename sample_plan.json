@@ -1,0 +1,27 @@
+{
+  "env": {
+    "REPORT_AUTHOR": "AI Financial Analyst",
+    "REPORT_VERSION": "1.0"
+  },
+  "actions": [
+    {
+      "tool": "create_document",
+      "params": {
+        "filename": "q2_detailed_report.docx",
+        "title": "Q2 Detailed Financial Report",
+        "content": [
+          { "type": "heading", "text": "Executive Summary", "level": 1 },
+          { "type": "paragraph", "text": "This document provides a detailed breakdown of the financial performance for the second quarter." },
+          { "type": "paragraph", "text": "Author: {REPORT_AUTHOR}, Version: {REPORT_VERSION}" }
+        ]
+      }
+    },
+    {
+      "tool": "file.write_text",
+      "params": {
+        "filename": "report_summary.md",
+        "content": "# Report Summary\n\n- **Author**: {REPORT_AUTHOR}\n- **Version**: {REPORT_VERSION}\n- This summary was auto-generated."
+      }
+    }
+  ]
+}

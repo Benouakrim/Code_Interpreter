@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Generated outputs
+outputs/
+obsidian_attachments/
+
+# Generated documents
+*.docx
+*.xlsx
+*.pdf
+*.csv
+*.png
+*.svg
+*.zip
+
+# Generated intermediate files
+doc_content.json
+firms_*.json
+*.csv
+chart.png
+
+# Office temp files
+~$*
+
+# Temp test scripts
+test_*.py
+build_*.py
+generate_xlsx_report.py
+stress_payload.py
+validate.xlsx
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
