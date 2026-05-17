@@ -1,0 +1,22 @@
+{
+  "name": "pitch_deck",
+  "description": "Investor pitch deck: problem, solution, market, traction, team, financials, ask",
+  "format": "pptx",
+  "version": "1.0",
+  "theme": {"background_color": "#FFFFFF", "title_color": "#1F2D3D", "body_color": "#334E68", "accent_color": "#2B579A", "font_name": "Calibri"},
+  "title_slide": {
+    "title": "{{company_name}}",
+    "subtitle": "{{tagline}}"
+  },
+  "content_slides": [
+    {"title": "The Problem", "bullet_points": "{{problem_points}}"},
+    {"title": "Our Solution", "bullet_points": "{{solution_points}}"},
+    {"title": "Market Opportunity", "bullet_points": "{{market_points}}", "table": "{{market_table}}"},
+    {"title": "Traction & Milestones", "bullet_points": "{{traction_points}}"},
+    {"title": "Business Model", "bullet_points": "{{business_model_points}}"},
+    {"title": "Competitive Landscape", "table": "{{competitive_table}}"},
+    {"title": "The Team", "bullet_points": "{{team_points}}"},
+    {"title": "Financial Projections", "table": "{{financial_table}}"},
+    {"title": "Investment Ask", "bullet_points": "{{ask_points}}"}
+  ]
+}

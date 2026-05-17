@@ -1,0 +1,32 @@
+{
+  "name": "letter",
+  "description": "Formal business letter with sender/recipient blocks, salutation, body, and closing",
+  "format": "pdf",
+  "version": "1.0",
+  "page_size": "A4",
+  "orientation": "portrait",
+  "content": [
+    {"type": "paragraph", "text": "{{sender_name}}", "bold": true},
+    {"type": "paragraph", "text": "{{sender_address}}"},
+    {"type": "spacer", "height": 0.3},
+    {"type": "paragraph", "text": "{{date}}"},
+    {"type": "spacer", "height": 0.3},
+    {"type": "paragraph", "text": "{{recipient_name}}"},
+    {"type": "paragraph", "text": "{{recipient_title}}"},
+    {"type": "paragraph", "text": "{{recipient_organization}}"},
+    {"type": "paragraph", "text": "{{recipient_address}}"},
+    {"type": "spacer", "height": 0.3},
+    {"type": "paragraph", "text": "Dear {{salutation}},"},
+    {"type": "spacer", "height": 0.2},
+    {"type": "paragraph", "text": "{{body_paragraph_1}}"},
+    {"type": "spacer", "height": 0.15},
+    {"type": "paragraph", "text": "{{body_paragraph_2}}"},
+    {"type": "spacer", "height": 0.15},
+    {"type": "paragraph", "text": "{{body_paragraph_3}}"},
+    {"type": "spacer", "height": 0.3},
+    {"type": "paragraph", "text": "Sincerely,"},
+    {"type": "spacer", "height": 0.4},
+    {"type": "paragraph", "text": "{{sender_name}}", "bold": true},
+    {"type": "paragraph", "text": "{{sender_title}}"}
+  ]
+}

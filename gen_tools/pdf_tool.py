@@ -1,17 +1,76 @@
 import os
 import tempfile
+import copy
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak, PageTemplate, Frame, BaseDocTemplate
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch, mm
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, letter
 from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT
+from .theme import resolve_theme
+
+
+class _PDFMetaDocTemplate(SimpleDocTemplate):
+    """SimpleDocTemplate that injects PDF metadata and viewer preferences."""
+    def __init__(self, filename, meta_info=None, viewer_prefs=None, **kwargs):
+        self._meta = meta_info or {}
+        self._viewer = viewer_prefs or {}
+        SimpleDocTemplate.__init__(self, filename, **kwargs)
+
+    def handle_document_begin(self):
+        SimpleDocTemplate.handle_document_begin(self)
+        c = self.canv
+        for attr, fn in [("author", "setAuthor"), ("title", "setTitle"),
+                         ("subject", "setSubject"), ("keywords", "setKeywords"),
+                         ("creator", "setCreator")]:
+            val = self._meta.get(attr)
+            if val:
+                getattr(c, fn)(str(val))
+
+    def afterPage(self):
+        if not hasattr(self, '_viewer_applied'):
+            c = self.canv
+            cat = c._doc.Catalog
+            pl = self._viewer.get("page_layout")
+            if pl:
+                pl_map = {"single_page": "SinglePage", "one_column": "OneColumn",
+                          "two_column_left": "TwoColumnLeft", "two_column_right": "TwoColumnRight"}
+                cat.setPageLayout(pl_map.get(pl, pl))
+
+            pm = self._viewer.get("page_mode")
+            if pm:
+                pm_map = {"none": "UseNone", "outlines": "UseOutlines",
+                          "thumbs": "UseThumbs", "fullscreen": "FullScreen"}
+                if pm == "fullscreen":
+                    cat.showFullScreen()
+                else:
+                    cat.setPageMode(pm_map.get(pm, pm))
+
+            if self._viewer.get("display_title"):
+                cat.showOutline()
+            self._viewer_applied = True
 
 cm = 28.3465  # points per cm (72 dpi * cm / inch)
 
 
 def create_pdf(params: dict) -> dict:
     mode = params.get("mode", "auto")
+    # Template-first resolution
+    template_spec = params.get("template") or params.get("template_name")
+    variables = params.get("variables", {})
+    if template_spec:
+        from .template_registry import resolve_template, resolve_variables_in_content
+        tpl, merged_vars = resolve_template(template_spec, variables, format="pdf")
+        if tpl and tpl.get("content"):
+            content = resolve_variables_in_content(tpl.get("content", []), merged_vars)
+            for _k in ("page_size", "orientation"):
+                _v = tpl.get(_k)
+                if _v is not None and _k not in params:
+                    params[_k] = _v
+            _t = tpl.get("title") or tpl.get("name")
+            if _t is not None and "title" not in params:
+                params["title"] = _t
+            params["content"] = content
     if mode == "html":
         return _create_pdf_via_html(params)
     return _create_pdf_via_reportlab(params)
@@ -30,7 +89,8 @@ def _create_pdf_via_html(params: dict) -> dict:
         if not html_content:
             styles = params.get("css", "")
             content = params.get("content", [])
-            html_content = _build_html(params.get("title", "Document"), content, styles, params.get("lang", "en"))
+            html_content = _build_html(params.get("title", "Document"), content, styles, params.get("lang", "en"),
+                                       meta_info={k: params.get(k) for k in ("author", "subject", "keywords", "creator") if params.get(k)})
 
         weasyprint.HTML(string=html_content).write_pdf(filename)
         return {"success": True, "path": filename, "mode": "html"}
@@ -39,8 +99,14 @@ def _create_pdf_via_html(params: dict) -> dict:
         return {"success": False, "error": f"HTML→PDF failed: {e}"}
 
 
-def _build_html(title: str, content: list, css: str = "", lang: str = "en") -> str:
+def _build_html(title: str, content: list, css: str = "", lang: str = "en", meta_info: dict = None) -> str:
     parts = ["<!DOCTYPE html>", f'<html lang="{lang}">', "<head>", "<meta charset=\"utf-8\">"]
+    # PDF metadata via HTML meta tags
+    parts.append(f"<title>{title}</title>")
+    if meta_info:
+        for name, val in meta_info.items():
+            if val:
+                parts.append(f'<meta name="{name}" content="{val}">')
     styles = """
     @page { margin: 2cm; }
     body { font-family: 'DejaVu Serif', serif; font-size: 11pt; line-height: 1.5; color: #1a1a1a; }
@@ -58,7 +124,7 @@ def _build_html(title: str, content: list, css: str = "", lang: str = "en") -> s
     .page-break { page-break-before: always; }
     """
     parts.append(f"<style>{styles}\n{css}</style>")
-    parts.append(f"<title>{title}</title></head><body>")
+    parts.append("</head><body>")
     _render_html_content(parts, content)
     parts.append("</body></html>")
     return "\n".join(parts)
@@ -132,7 +198,17 @@ def _create_pdf_via_reportlab(params: dict) -> dict:
         size = {"A4": A4, "LETTER": letter}.get(page_size, A4)
         orientation = params.get("orientation", "portrait")
 
-        doc = SimpleDocTemplate(filename, pagesize=size, leftMargin=2*cm, rightMargin=2*cm, topMargin=2*cm, bottomMargin=2*cm)
+        # Resolve theme
+        theme = resolve_theme(params.get("theme"))
+        pdf_theme = _extract_pdf_theme(theme)
+
+        # Extract metadata and viewer preferences
+        meta_info = {k: params.get(k) for k in ("author", "title", "subject", "keywords", "creator") if params.get(k)}
+        viewer_prefs = {k: params.get(k) for k in ("page_layout", "page_mode", "fit_window", "center_window", "display_title") if params.get(k) is not None}
+
+        doc = _PDFMetaDocTemplate(filename, meta_info=meta_info, viewer_prefs=viewer_prefs,
+                                  pagesize=size, leftMargin=2*cm, rightMargin=2*cm,
+                                  topMargin=2*cm, bottomMargin=2*cm)
         styles = getSampleStyleSheet()
         story = []
 
@@ -140,7 +216,7 @@ def _create_pdf_via_reportlab(params: dict) -> dict:
             story.append(Paragraph(params["title"], styles["Title"]))
             story.append(Spacer(1, 0.3 * inch))
 
-        _render_reportlab_content(params.get("content", []), story, styles)
+        _render_reportlab_content(params.get("content", []), story, styles, pdf_theme)
 
         doc.build(story)
         return {"success": True, "path": filename, "mode": "reportlab"}
@@ -148,7 +224,38 @@ def _create_pdf_via_reportlab(params: dict) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def _render_reportlab_content(content: list, story: list, styles):
+def _extract_pdf_theme(theme: dict) -> dict:
+    """Extract PDF-relevant styling from a resolved theme."""
+    if not theme:
+        return {}
+    tbl = theme.get("table", {})
+    return {
+        "header_fill": _resolve_reportlab_color(tbl.get("header_fill", "#2c3e50"), colors.HexColor("#2c3e50")),
+        "header_font_color": _resolve_reportlab_color(tbl.get("header_font_color", "#FFFFFF"), colors.white),
+        "alt_row_fill": _resolve_reportlab_color(tbl.get("alt_row_fill", "#f8f9fa"), colors.HexColor("#f8f9fa")),
+        "header_bold": tbl.get("header_bold", True),
+    }
+
+
+def _resolve_reportlab_color(hex_str: str, default):
+    """Convert hex color string to reportlab color, with validation."""
+    if not hex_str:
+        return default
+    try:
+        h = hex_str.strip().replace("#", "")
+        if len(h) != 6:
+            return default
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        if 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255:
+            return colors.HexColor(f"#{h}")
+        return default
+    except Exception:
+        return default
+
+
+def _render_reportlab_content(content: list, story: list, styles, pdf_theme: dict | None = None):
+    if pdf_theme is None:
+        pdf_theme = {}
     for item in content:
         if isinstance(item, str):
             story.append(Paragraph(item, styles["Normal"]))
@@ -173,13 +280,13 @@ def _render_reportlab_content(content: list, story: list, styles):
                 story.append(Spacer(1, 0.15 * inch))
             elif t == "code":
                 s = ParagraphStyle("Code", parent=styles["Code"], fontName="Courier", fontSize=9, leftIndent=12, spaceAfter=12)
-                story.append(Paragraph(item.get("text", "").replace("\n", "<br/>"), s))
+                story.append(Paragraph(item.get("text", "").replace("\n", "<br/>").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), s))
             elif t == "spacer":
                 story.append(Spacer(1, item.get("height", 0.2) * inch))
             elif t == "page_break":
                 story.append(PageBreak())
             elif t == "table":
-                _add_reportlab_table(item, story)
+                _add_reportlab_table(item, story, pdf_theme)
             elif t == "image":
                 path = item.get("path") or item.get("src", "")
                 if path and os.path.exists(path):
@@ -197,25 +304,49 @@ def _render_reportlab_content(content: list, story: list, styles):
                 story.append(Spacer(1, 0.1 * inch))
 
 
-def _add_reportlab_table(item: dict, story: list):
+def _add_reportlab_table(item: dict, story: list, pdf_theme: dict | None = None):
+    if pdf_theme is None:
+        pdf_theme = {}
     headers = item.get("headers", [])
     rows_data = item.get("rows", [])
     table_data = [headers] + [list(r) for r in rows_data] if headers else [list(r) for r in rows_data]
     if not table_data: return
 
-    t = Table(table_data)
+    # Column widths
+    col_widths = item.get("column_weights") or item.get("col_widths")
+    tbl = Table(table_data, colWidths=col_widths) if col_widths else Table(table_data)
+
+    # Resolve styling: content item override > theme > defaults
+    hfill = _resolve_reportlab_color(
+        item.get("header_fill"),
+        pdf_theme.get("header_fill", colors.HexColor("#2c3e50")),
+    )
+    hfc = _resolve_reportlab_color(
+        item.get("header_font_color"),
+        pdf_theme.get("header_font_color", colors.white),
+    )
+    alt_fill = _resolve_reportlab_color(
+        item.get("alt_row_fill"),
+        pdf_theme.get("alt_row_fill", colors.HexColor("#f8f9fa")),
+    )
+
     style_cmds = [
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("BACKGROUND", (0, 0), (-1, 0), hfill),
+        ("TEXTCOLOR", (0, 0), (-1, 0), hfc),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("FONTSIZE", (0, 0), (-1, -1), item.get("font_size", 9)),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#f8f9fa"), colors.white]),
         ("TOPPADDING", (0, 0), (-1, -1), 6),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
     ]
-    t.setStyle(TableStyle(style_cmds))
-    story.append(t)
+
+    # Alternating row backgrounds
+    alt_fill_hex = str(alt_fill)
+    if alt_fill:
+        style_cmds.append(("ROWBACKGROUNDS", (0, 1), (-1, -1), [alt_fill, colors.white]))
+
+    tbl.setStyle(TableStyle(style_cmds))
+    story.append(tbl)
     story.append(Spacer(1, 0.15 * inch))
 
 

@@ -1,0 +1,23 @@
+{
+  "name": "memo",
+  "description": "Professional memo with To/From/Date/Subject header and body sections",
+  "format": "docx",
+  "version": "1.0",
+  "theme": "corporate_blue",
+  "default_font": {"name": "Calibri", "size": 11, "color": "333333"},
+  "content": [
+    {"type": "heading", "text": "MEMORANDUM", "level": 1, "alignment": "center"},
+    {"type": "paragraph", "text": ""},
+    {"type": "table", "headers": ["Field", "Value"], "rows": [["TO", "{{to}}"], ["FROM", "{{from}}"], ["DATE", "{{date}}"], ["SUBJECT", "{{subject}}"]], "column_weights": [1.0, 4.0], "style": {"header_design": "corporate_blue"}},
+    {"type": "paragraph", "text": ""},
+    {"type": "horizontal_rule"},
+    {"type": "heading", "text": "Purpose", "level": 2},
+    {"type": "paragraph", "text": "{{purpose}}"},
+    {"type": "heading", "text": "Discussion", "level": 2},
+    {"type": "paragraph", "text": "{{discussion}}"},
+    {"type": "heading", "text": "Action Items", "level": 2},
+    {"type": "numbered_list", "items": "{{action_items}}"},
+    {"type": "paragraph", "text": ""},
+    {"type": "paragraph", "runs": [{"text": "{{closing}}", "italic": true}], "spacing": {"before": 12}}
+  ]
+}

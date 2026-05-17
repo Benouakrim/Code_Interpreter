@@ -1,0 +1,19 @@
+{
+  "name": "executive_summary",
+  "description": "Compact executive brief with title block, key points, and metrics table",
+  "format": "docx",
+  "version": "1.0",
+  "theme": "minimal",
+  "default_font": {"name": "Arial", "size": 10, "color": "444444"},
+  "content": [
+    {"type": "heading", "text": "{{title}}", "level": 1},
+    {"type": "paragraph", "runs": [{"text": "{{date}}", "font_color": "888888"}], "spacing": {"after": 12}},
+    {"type": "paragraph", "text": "{{summary_body}}"},
+    {"type": "heading", "text": "Key Points", "level": 2},
+    {"type": "bullet_list", "items": "{{key_points}}"},
+    {"type": "heading", "text": "Metrics", "level": 2},
+    {"type": "table", "headers": ["{{metric_header_1}}", "{{metric_header_2}}", "{{metric_header_3}}"], "rows": "{{metric_rows}}", "column_weights": [2.5, 1.5, 1.5], "style": {"header_design": "minimal"}},
+    {"type": "horizontal_rule"},
+    {"type": "paragraph", "runs": [{"text": "Prepared by: ", "bold": true}, {"text": "{{author}}"}], "spacing": {"before": 6}}
+  ]
+}

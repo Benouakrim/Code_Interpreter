@@ -107,3 +107,40 @@ def render_file_template(params: dict, context: dict = None) -> dict:
         return render_template({"template": template_str, "variables": params.get("variables", {})}, context)
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def compile_template(params: dict) -> dict:
+    name = params.get("name")
+    fmt = params.get("format", "docx")
+    content = params.get("content", [])
+    if not name:
+        return {"success": False, "error": "'name' is required."}
+    if not content:
+        return {"success": False, "error": "'content' list is required."}
+    try:
+        from .template_registry import compile_template as _ct
+        metadata = {k: params.get(k) for k in ("theme", "default_font", "header", "footer", "page_size", "orientation", "description", "version") if k in params}
+        result = _ct(name, fmt, content, metadata)
+        return {
+            "success": True,
+            "template_name": name,
+            "format": fmt,
+            "path": result.get("_path", str(result.get("name", name))),
+            "description": result.get("description", ""),
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def discover_templates(params: dict) -> dict:
+    fmt = params.get("format")
+    try:
+        from .template_registry import discover_templates as _dt
+        templates = _dt(format=fmt)
+        return {
+            "success": True,
+            "total": len(templates),
+            "templates": templates,
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}

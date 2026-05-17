@@ -1,0 +1,24 @@
+{
+  "name": "meeting_minutes",
+  "description": "Meeting minutes with attendees, agenda, discussion notes, and action items",
+  "format": "docx",
+  "version": "1.0",
+  "theme": "minimal",
+  "content": [
+    {"type": "heading", "text": "Meeting Minutes", "level": 1},
+    {"type": "paragraph", "runs": [{"text": "Topic: ", "bold": true}, {"text": "{{topic}}"}], "spacing": {"after": 3}},
+    {"type": "paragraph", "runs": [{"text": "Date: ", "bold": true}, {"text": "{{date}}"}], "spacing": {"after": 3}},
+    {"type": "paragraph", "runs": [{"text": "Location: ", "bold": true}, {"text": "{{location}}"}], "spacing": {"after": 12}},
+    {"type": "table", "headers": ["Role", "Name"], "rows": "{{attendees}}", "column_weights": [2.0, 4.0], "style": {"header_design": "minimal"}},
+    {"type": "paragraph", "text": ""},
+    {"type": "heading", "text": "Agenda", "level": 2},
+    {"type": "numbered_list", "items": "{{agenda_items}}"},
+    {"type": "heading", "text": "Discussion Notes", "level": 2},
+    {"type": "paragraph", "text": "{{discussion_notes}}"},
+    {"type": "heading", "text": "Decisions", "level": 2},
+    {"type": "bullet_list", "items": "{{decisions}}"},
+    {"type": "heading", "text": "Action Items", "level": 2},
+    {"type": "table", "headers": ["Action", "Owner", "Due Date"], "rows": "{{action_items}}", "column_weights": [3.0, 2.0, 1.5], "style": {"header_design": "minimal"}},
+    {"type": "paragraph", "runs": [{"text": "Next Meeting: ", "bold": true}, {"text": "{{next_meeting}}"}], "spacing": {"before": 12}}
+  ]
+}

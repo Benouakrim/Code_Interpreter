@@ -1,10 +1,12 @@
 import json
 import os
 import re
+import time
+import random
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import urlretrieve, Request, urlopen
-from urllib.error import URLError
+from urllib.error import URLError, HTTPError
 
 
 _WEB_CACHE = {}
@@ -29,12 +31,33 @@ def _cache_key(prefix: str, *args) -> str:
     return f"{prefix}:{':'.join(str(a) for a in args)}"
 
 
+def _fetch_with_retry(req, timeout, max_retries=3, backoff=1.5):
+    """Fetch a URL with exponential backoff retry on transient errors."""
+    last_error = None
+    for attempt in range(max_retries):
+        try:
+            return urlopen(req, timeout=timeout), None
+        except HTTPError as e:
+            # 4xx errors (except 429) are not retriable
+            if e.code < 500 and e.code != 429:
+                return None, e
+            last_error = e
+        except URLError as e:
+            last_error = e
+        except Exception as e:
+            last_error = e
+        if attempt < max_retries - 1:
+            wait = backoff ** attempt + random.uniform(0, 0.5)
+            time.sleep(wait)
+    return None, last_error
+
+
 def fetch_url(params: dict) -> dict:
     url = params.get("url")
     if not url: return {"success": False, "error": "url parameter is required."}
 
     method = params.get("method", "GET").upper()
-    default_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"}
+    default_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
     headers = {**default_headers, **params.get("headers", {})}
     body = params.get("body")
     timeout = params.get("timeout", 30)
@@ -43,6 +66,7 @@ def fetch_url(params: dict) -> dict:
     encoding = params.get("encoding", "utf-8")
     extract = params.get("extract", False)
     use_cache = params.get("use_cache", True)
+    max_retries = params.get("retries", 3)
 
     ck = _cache_key("fetch", url, method, str(body)) if use_cache else None
     if ck and ck in _WEB_CACHE:
@@ -58,16 +82,45 @@ def fetch_url(params: dict) -> dict:
                     req.add_header("Content-Type", "application/json")
 
         if download:
-            parsed = urlparse(url)
-            out = output_filename or Path(parsed.path).name or "download"
-            if not Path(out).suffix: out += ".bin"
-            urlretrieve(url, out)
-            stat = os.stat(out)
-            result = {"success": True, "path": out, "filename": Path(out).name, "size_bytes": stat.st_size, "size_human": _human_size(stat.st_size), "source_url": url}
-            if ck: _WEB_CACHE[ck] = result
-            return result
+            # For downloads, try requests library first if available, fallback to urlretrieve with retry
+            try:
+                import requests as reqs
+                for attempt in range(max_retries):
+                    try:
+                        r = reqs.get(url, headers=headers, timeout=timeout, stream=True)
+                        r.raise_for_status()
+                        break
+                    except Exception:
+                        if attempt < max_retries - 1:
+                            time.sleep(1.5 ** attempt)
+                        else:
+                            raise
+                parsed = urlparse(url)
+                out = output_filename or Path(parsed.path).name or "download"
+                if not Path(out).suffix: out += ".bin"
+                with open(out, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        f.write(chunk)
+                stat = os.stat(out)
+                result = {"success": True, "path": out, "filename": Path(out).name, "size_bytes": stat.st_size, "size_human": _human_size(stat.st_size), "source_url": url}
+                if ck: _WEB_CACHE[ck] = result
+                return result
+            except ImportError:
+                parsed = urlparse(url)
+                out = output_filename or Path(parsed.path).name or "download"
+                if not Path(out).suffix: out += ".bin"
+                urlretrieve(url, out)
+                stat = os.stat(out)
+                result = {"success": True, "path": out, "filename": Path(out).name, "size_bytes": stat.st_size, "size_human": _human_size(stat.st_size), "source_url": url}
+                if ck: _WEB_CACHE[ck] = result
+                return result
 
-        resp = urlopen(req, timeout=timeout)
+        resp, err = _fetch_with_retry(req, timeout, max_retries=max_retries)
+        if err:
+            if isinstance(err, HTTPError):
+                return {"success": False, "error": f"HTTP {err.code}: {err.reason}", "status_code": err.code}
+            return {"success": False, "error": f"URL error: {err.reason}"}
+
         raw = resp.read()
         content_type = resp.headers.get("Content-Type", "")
         status = resp.status
@@ -107,8 +160,12 @@ def fetch_url(params: dict) -> dict:
         if ck: _WEB_CACHE[ck] = result
         return result
 
-    except URLError as e: return {"success": False, "error": f"URL error: {e.reason}"}
-    except Exception as e: return {"success": False, "error": str(e)}
+    except HTTPError as e:
+        return {"success": False, "error": f"HTTP {e.code}: {e.reason}", "status_code": e.code}
+    except URLError as e:
+        return {"success": False, "error": f"URL error: {e.reason}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 def fetch_json(params: dict) -> dict:

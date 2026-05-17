@@ -1,0 +1,22 @@
+{
+  "name": "report",
+  "description": "Standard PDF report with title, sections, tables, and lists",
+  "format": "pdf",
+  "version": "1.0",
+  "page_size": "A4",
+  "orientation": "portrait",
+  "content": [
+    {"type": "heading", "text": "{{title}}", "level": 1},
+    {"type": "paragraph", "text": "{{date}}", "bold": false},
+    {"type": "spacer", "height": 0.3},
+    {"type": "heading", "text": "{{section_1_title}}", "level": 2},
+    {"type": "paragraph", "text": "{{section_1_body}}"},
+    {"type": "heading", "text": "{{section_2_title}}", "level": 2},
+    {"type": "paragraph", "text": "{{section_2_body}}"},
+    {"type": "page_break"},
+    {"type": "heading", "text": "Data", "level": 2},
+    {"type": "table", "headers": "{{table_headers}}", "rows": "{{table_rows}}"},
+    {"type": "spacer", "height": 0.3},
+    {"type": "bullet_list", "items": "{{summary_points}}"}
+  ]
+}

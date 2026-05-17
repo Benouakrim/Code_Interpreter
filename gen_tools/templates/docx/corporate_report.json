@@ -1,0 +1,30 @@
+{
+  "name": "corporate_report",
+  "description": "Standard corporate report with cover, TOC, sections, tables, and data visualization",
+  "format": "docx",
+  "version": "1.0",
+  "theme": "corporate_blue",
+  "default_font": {"name": "Calibri", "size": 11, "color": "333333"},
+  "header": {"text": "{{title}}", "alignment": "center", "font_size": 9, "font_color": "888888"},
+  "footer": {"text": "Page ", "include_page_number": true, "alignment": "center", "font_size": 9, "font_color": "888888"},
+  "page_size": "A4",
+  "orientation": "portrait",
+  "cover": {"title": "{{title}}", "subtitle": "{{subtitle}}", "date": "{{date}}"},
+  "content": [
+    {"type": "heading", "text": "Executive Summary", "level": 1},
+    {"type": "paragraph", "runs": [{"text": "Prepared by: ", "bold": true}, {"text": "{{author}}"}], "spacing": {"before": 0, "after": 3}},
+    {"type": "paragraph", "runs": [{"text": "Date: ", "bold": true}, {"text": "{{date}}"}], "spacing": {"before": 0, "after": 3}},
+    {"type": "paragraph", "runs": [{"text": "Version: ", "bold": true}, {"text": "{{version}}"}], "spacing": {"before": 0, "after": 12}},
+    {"type": "paragraph", "text": "{{executive_summary}}"},
+    {"type": "heading", "text": "Key Metrics", "level": 2},
+    {"type": "table", "headers": ["{{metric_1_header}}", "{{metric_2_header}}", "{{metric_3_header}}", "{{metric_4_header}}"], "rows": "{{metrics_rows}}", "column_weights": [3.0, 1.5, 1.5, 1.5]},
+    {"type": "heading", "text": "Detailed Analysis", "level": 1},
+    {"type": "paragraph", "text": "{{analysis_intro}}"},
+    {"type": "bullet_list", "items": "{{analysis_points}}"},
+    {"type": "heading", "text": "Findings", "level": 2},
+    {"type": "paragraph", "text": "{{findings_text}}"},
+    {"type": "paragraph", "text": ""},
+    {"type": "horizontal_rule"},
+    {"type": "paragraph", "runs": [{"text": "End of Report", "bold": true, "font_size": 10, "font_color": "888888"}], "alignment": "center"}
+  ]
+}

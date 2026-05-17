@@ -2,11 +2,11 @@ import os
 from . import pptx_tool, docx_tool, xlsx_tool, csv_tool, json_tool, yaml_tool
 from . import xml_tool, image_tool, svg_tool, qrcode_tool, plot_tool, pdf_tool
 from . import markdown_tool, html_tool, file_tool, content_tool, convert_tool
-from . import web_tool, file_ops_tool, template_tool
+from . import web_tool, file_ops_tool, template_tool, data_tool, analyze_tool
 
 from .pptx_tool import create_presentation, read_presentation
-from .docx_tool import create_document, read_document
-from .xlsx_tool import create_workbook, read_workbook
+from .docx_tool import create_document, read_document, edit_document
+from .xlsx_tool import create_workbook, read_workbook, edit_workbook
 from .csv_tool import create_csv, read_csv
 from .json_tool import create_json, read_json
 from .yaml_tool import create_yaml, read_yaml
@@ -23,15 +23,19 @@ from .content_tool import extract_content
 from .convert_tool import convert_document
 from .web_tool import fetch_url, fetch_json, web_search, web_extract, web_research
 from .file_ops_tool import list_dir, copy_file, move_file, delete_file, create_zip, extract_zip, glob_files
-from .template_tool import render_template, render_file_template
+from .template_tool import render_template, render_file_template, compile_template, discover_templates as discover_templates_util
+from .data_tool import read_data, inspect_data, filter_data, sort_data, group_data, join_data, transform_data, clean_data, pivot_data, sample_data
+from .analyze_tool import describe_data, correlate_data, detect_outliers, freq_table, time_series_stats, audit_data, validate_formula, check_consistency, scan_anomalies, cross_validate
 
 TOOL_REGISTRY = {
     "create_presentation": {"function": create_presentation, "package": "python-pptx"},
     "read_presentation": {"function": read_presentation, "package": "python-pptx"},
     "create_document": {"function": create_document, "package": "python-docx"},
     "read_document": {"function": read_document, "package": "python-docx"},
+    "edit_document": {"function": edit_document, "package": "python-docx"},
     "create_workbook": {"function": create_workbook, "package": "openpyxl"},
     "read_workbook": {"function": read_workbook, "package": "openpyxl"},
+    "edit_workbook": {"function": edit_workbook, "package": "openpyxl"},
     "create_csv": {"function": create_csv, "package": None},
     "read_csv": {"function": read_csv, "package": None},
     "create_json": {"function": create_json, "package": None},
@@ -65,35 +69,73 @@ TOOL_REGISTRY = {
     "file.glob": {"function": glob_files, "package": None},
     "render_template": {"function": render_template, "package": None},
     "render_file_template": {"function": render_file_template, "package": None},
+    "compile_template": {"function": compile_template, "package": None},
+    "discover_templates": {"function": discover_templates_util, "package": None},
+    "read_data": {"function": read_data, "package": "pandas"},
+    "inspect_data": {"function": inspect_data, "package": "pandas"},
+    "filter_data": {"function": filter_data, "package": "pandas"},
+    "sort_data": {"function": sort_data, "package": "pandas"},
+    "group_data": {"function": group_data, "package": "pandas"},
+    "join_data": {"function": join_data, "package": "pandas"},
+    "transform_data": {"function": transform_data, "package": "pandas"},
+    "clean_data": {"function": clean_data, "package": "pandas"},
+    "pivot_data": {"function": pivot_data, "package": "pandas"},
+    "sample_data": {"function": sample_data, "package": "pandas"},
+    "describe_data": {"function": describe_data, "package": "scipy"},
+    "correlate_data": {"function": correlate_data, "package": "scipy"},
+    "detect_outliers": {"function": detect_outliers, "package": "scipy"},
+    "freq_table": {"function": freq_table, "package": "pandas"},
+    "time_series_stats": {"function": time_series_stats, "package": "pandas"},
+    "audit_data": {"function": audit_data, "package": "pandas"},
+    "validate_formula": {"function": validate_formula, "package": "pandas"},
+    "check_consistency": {"function": check_consistency, "package": "pandas"},
+    "scan_anomalies": {"function": scan_anomalies, "package": "pandas"},
+    "cross_validate": {"function": cross_validate, "package": "pandas"},
 }
 
 
 TOOL_SCHEMAS = {
     "create_presentation": {
         "filename": {"type": "string", "required": False, "default": "presentation.pptx", "desc": "Output PPTX filename"},
-        "title_slide": {"type": "object", "required": False, "desc": "{title, subtitle, image_path, image_url}"},
-        "content_slides": {"type": "array", "required": False, "desc": "List of slides with title, bullet_points, table, image_path"},
+        "template": {"type": "string", "required": False, "desc": "PREFERRED: template name (corporate_deck, pitch_deck) or path to .json template. Use discover_templates to find available ones. Far more token-efficient than inline slides."},
+        "variables": {"type": "object", "required": False, "desc": "PREFERRED: template variables {key: value}. Most token-efficient way. Provide bullet_points, table data, etc. through variables."},
+        "title_slide": {"type": "object", "required": False, "desc": "{title, subtitle, image_path, image_url} — use variables instead when using template."},
+        "content_slides": {"type": "array", "required": False, "desc": "FALLBACK: list of slides with title, bullet_points, table. Only for one-off decks."},
         "chart_slides": {"type": "array", "required": False, "desc": "List of charts with type, labels, values, title, color"},
         "image_slides": {"type": "array", "required": False, "desc": "List of image slides with title, image_path, caption"},
-        "theme": {"type": "object", "required": False, "desc": "{background_color, title_color, body_color, accent_color, font_name}"},
+        "theme": {"type": ["string", "object"], "required": False, "desc": "Theme preset name or theme dict"},
+        "content_file": {"type": "string", "required": False, "desc": "Load slide definitions from JSON file"},
     },
     "read_presentation": {
         "filename": {"type": "string", "required": True, "desc": "Path to PPTX file"},
     },
     "create_document": {
         "filename": {"type": "string", "required": False, "default": "document.docx", "desc": "Output DOCX filename"},
-        "mode": {"type": "string", "required": False, "default": "content", "desc": "content or template"},
-        "template_path": {"type": "string", "required": False, "desc": "Path to template DOCX (for template mode)"},
-        "variables": {"type": "object", "required": False, "desc": "Template variables {key: value}"},
+        "template": {"type": "string", "required": False, "desc": "PREFERRED: template name (corporate_report, executive_summary, memo, invoice, meeting_minutes) or path to .json template. Use discover_templates to find available ones. Far more token-efficient than inline content."},
+        "variables": {"type": "object", "required": False, "desc": "PREFERRED: template variables {key: value}. Only data, no structure. Use with 'template' name. Most token-efficient path."},
+        "cover": {"type": ["object", "boolean"], "required": False, "desc": "Enable cover page with separate header/footer"},
+        "header": {"type": "object", "required": False, "desc": "{text, alignment, font_size, font_color, bold} page header"},
+        "footer": {"type": "object", "required": False, "desc": "{text, alignment, font_size, font_color, bold, include_page_number} page footer"},
+        "theme": {"type": ["string", "object"], "required": False, "desc": "Theme preset name or theme dict"},
         "default_font": {"type": "object", "required": False, "desc": "{name, size, color} default style"},
-        "content": {"type": "array", "required": False, "desc": "Rich content blocks with runs, formatting, tables, lists, images, code, blockquote, hr, sections. Text supports os.environ format()"},
+        "page_size": {"type": "string", "required": False, "default": "A4", "desc": "A4|LETTER|A3|LEGAL"},
+        "orientation": {"type": "string", "required": False, "default": "portrait", "desc": "portrait|landscape"},
+        "template_path": {"type": "string", "required": False, "desc": "Path to template DOCX (for template mode)"},
+        "mode": {"type": "string", "required": False, "default": "content", "desc": "content or template"},
+        "content_file": {"type": "string", "required": False, "desc": "Load content from JSON file"},
+        "content": {"type": "array", "required": False, "desc": "FALLBACK: inline content blocks (heading, paragraph, table, etc). Only for one-off documents that no template fits. Use template+variables for efficiency."},
     },
     "read_document": {
         "filename": {"type": "string", "required": True, "desc": "Path to DOCX file"},
     },
+    "edit_document": {
+        "filename": {"type": "string", "required": True, "desc": "Path to existing DOCX file to edit"},
+        "operations": {"type": "array", "required": True, "desc": "List of edit operations. Each: {type, ...}. Types: insert_paragraph (position/after_text,text,style,bold,font_size), set_text (position,text), append_text (position,text,bold,italic,font_size), replace_text (old_text,new_text,occurrence), delete_paragraph (position), set_heading (position,text,level), insert_page_break (position), insert_table (position,headers,rows)"},
+    },
     "create_workbook": {
         "filename": {"type": "string", "required": False, "default": "workbook.xlsx", "desc": "Output XLSX filename"},
-        "sheets": {"type": "array", "required": True, "desc": "Sheets with data, headers, col_widths, styles, formulas, merges, cell_styles, charts, freeze_panes, auto_filter, tab_color"},
+        "theme": {"type": ["string", "object"], "required": False, "desc": "Theme preset name or theme dict. See create_presentation theme for details."},
+        "sheets": {"type": "array", "required": True, "desc": "Sheets. Each sheet supports: name, headers, data, col_widths, header_style, row_styles, formulas, merges, cell_styles, charts, freeze_panes, auto_filter, tab_color, data_validations (dropdown lists with type/formula1/range/error), conditional_formatting (type: cell_is/formula/color_scale/data_bar/icon_set/duplicate/unique/top10/above_average with range/format/colors), pivot_tables (row_field/col_field/value_field/aggregation: sum|avg|count|max|min/destination/show_totals)"},
     },
     "read_workbook": {
         "filename": {"type": "string", "required": True, "desc": "Path to XLSX file"},
@@ -101,6 +143,10 @@ TOOL_SCHEMAS = {
         "max_rows": {"type": "integer", "required": False, "default": 50, "desc": "Max rows to return"},
         "max_cols": {"type": "integer", "required": False, "default": 30, "desc": "Max cols to return"},
         "include_headers": {"type": "boolean", "required": False, "default": True, "desc": "Treat first row as headers"},
+    },
+    "edit_workbook": {
+        "filename": {"type": "string", "required": True, "desc": "Path to existing XLSX file to edit"},
+        "operations": {"type": "array", "required": True, "desc": "List of edit operations. Each: {type, sheet, ...}. Types: insert_rows (row,count,data), delete_rows (row,count), insert_columns (column,count,headers,data), delete_columns (column,count), set_cell (cell,value), set_range (start_cell,headers,rows), hide_rows (row,count), unhide_rows (row,count), hide_columns (column,count), unhide_columns (column,count), hide_sheet, unhide_sheet, delete_sheet"},
     },
     "create_csv": {
         "filename": {"type": "string", "required": False, "default": "data.csv", "desc": "Output CSV filename"},
@@ -167,10 +213,12 @@ TOOL_SCHEMAS = {
     },
     "create_pdf": {
         "filename": {"type": "string", "required": False, "default": "document.pdf", "desc": "Output PDF filename"},
+        "template": {"type": "string", "required": False, "desc": "PREFERRED: template name (report, letter) or path to .json template"},
+        "variables": {"type": "object", "required": False, "desc": "PREFERRED: template variables {key: value}"},
         "title": {"type": "string", "required": False, "desc": "Document title"},
-        "mode": {"type": "string", "required": False, "default": "auto", "desc": "auto (reportlab), html (weasyprint HTML→PDF)"},
+        "mode": {"type": "string", "required": False, "default": "auto", "desc": "auto (reportlab), html (weasyprint)"},
+        "content": {"type": "array", "required": False, "desc": "FALLBACK: inline content blocks. Only for one-off PDFs."},
         "html": {"type": "string", "required": False, "desc": "Full HTML string (for mode=html)"},
-        "content": {"type": "array", "required": False, "desc": "Content blocks: heading, paragraph (with bold/italic), code, table, image, bullet_list, numbered_list, spacer, page_break, blockquote, raw, hr"},
         "page_size": {"type": "string", "required": False, "default": "A4", "desc": "A4 or LETTER"},
         "orientation": {"type": "string", "required": False, "default": "portrait", "desc": "portrait or landscape"},
         "css": {"type": "string", "required": False, "desc": "Custom CSS (for mode=html)"},
@@ -305,6 +353,163 @@ TOOL_SCHEMAS = {
         "filename": {"type": "string", "required": True, "desc": "Template file path"},
         "variables": {"type": "object", "required": False, "desc": "Variable values"},
     },
+    "compile_template": {
+        "name": {"type": "string", "required": True, "desc": "Template name (used as lookup key for future use)"},
+        "format": {"type": "string", "required": False, "default": "docx", "desc": "docx|pptx|pdf"},
+        "content": {"type": "array", "required": True, "desc": "Content blocks to compile into a reusable template"},
+        "theme": {"type": ["string", "object"], "required": False, "desc": "Theme preset or dict"},
+        "default_font": {"type": "object", "required": False, "desc": "Default font for DOCX templates"},
+        "header": {"type": "object", "required": False, "desc": "Page header config"},
+        "footer": {"type": "object", "required": False, "desc": "Page footer config"},
+        "page_size": {"type": "string", "required": False, "desc": "A4|LETTER"},
+        "orientation": {"type": "string", "required": False, "desc": "portrait|landscape"},
+        "description": {"type": "string", "required": False, "desc": "Human-readable template description"},
+        "version": {"type": "string", "required": False, "default": "1.0", "desc": "Template version"},
+    },
+    "discover_templates": {
+        "format": {"type": "string", "required": False, "desc": "Filter by format: docx|pptx|pdf (omit for all)"},
+    },
+    "read_data": {
+        "filename": {"type": "string", "required": True, "desc": "Path to CSV/XLSX/JSON/YAML file"},
+        "sheet": {"type": "string", "required": False, "desc": "Sheet name (for XLSX)"},
+        "delimiter": {"type": "string", "required": False, "default": ",", "desc": "CSV delimiter"},
+        "skiprows": {"type": "integer", "required": False, "default": 0, "desc": "Number of rows to skip before header"},
+        "max_rows": {"type": "integer", "required": False, "default": 0, "desc": "Max rows to return (0=all)"},
+    },
+    "inspect_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "filename": {"type": "string", "required": False, "desc": "Path to data file"},
+        "columns": {"type": "array", "required": False, "desc": "Columns to inspect (omit for all)"},
+    },
+    "filter_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "conditions": {"type": "array", "required": True, "desc": "List of {column, operator, value}. Operators: eq, ne, gt, ge, lt, le, in, not_in, contains, between, is_null, not_null"},
+    },
+    "sort_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "sort_by": {"type": ["string", "array"], "required": True, "desc": "Column name(s) to sort by"},
+        "ascending": {"type": ["boolean", "array"], "required": False, "default": True, "desc": "Ascending or list per column"},
+    },
+    "group_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "group_by": {"type": "array", "required": True, "desc": "Column(s) to group by"},
+        "aggregations": {"type": "array", "required": False, "desc": "[{column, agg, as_name}]. Agg: sum, mean, count, min, max, std, var, first, last, nunique"},
+    },
+    "join_data": {
+        "left": {"type": "object", "required": True, "desc": "Left dataset: {headers, rows} or {data: filename}"},
+        "right": {"type": "object", "required": True, "desc": "Right dataset: {headers, rows} or {data: filename}"},
+        "how": {"type": "string", "required": False, "default": "left", "desc": "left|right|inner|outer"},
+        "on": {"type": "string", "required": False, "desc": "Join key column (same name in both)"},
+        "left_on": {"type": "string", "required": False, "desc": "Left join key column"},
+        "right_on": {"type": "string", "required": False, "desc": "Right join key column"},
+    },
+    "transform_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "mutations": {"type": "array", "required": True, "desc": "[{column, expression, value, drop, dtype}]. Use expression for computed columns, value for literal, drop=true to remove column"},
+        "rename": {"type": "object", "required": False, "desc": "{old_name: new_name, ...}"},
+    },
+    "clean_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "missing": {"type": "object", "required": False, "desc": "{strategy: drop|fill|ffill|bfill|interpolate, fill_value, columns}"},
+        "deduplicate": {"type": "boolean", "required": False, "desc": "Remove duplicate rows"},
+        "dedup_columns": {"type": "array", "required": False, "desc": "Columns to check for dupes"},
+        "parse_dates": {"type": "array", "required": False, "desc": "Column names to parse as dates"},
+        "types": {"type": "object", "required": False, "desc": "{column: dtype, ...}"},
+    },
+    "pivot_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "mode": {"type": "string", "required": False, "default": "pivot", "desc": "pivot|melt|pivot_table"},
+        "index": {"type": "string", "required": False, "desc": "Index column (pivot modes)"},
+        "columns": {"type": "string", "required": False, "desc": "Column to spread (pivot modes)"},
+        "values": {"type": "string", "required": False, "desc": "Value column (pivot modes)"},
+        "aggfunc": {"type": "string", "required": False, "default": "mean", "desc": "Aggregation for pivot_table"},
+        "id_vars": {"type": "array", "required": False, "desc": "ID columns (melt mode)"},
+        "value_vars": {"type": "array", "required": False, "desc": "Columns to unpivot (melt mode)"},
+    },
+    "sample_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "n": {"type": "integer", "required": False, "default": 100, "desc": "Number of samples"},
+        "frac": {"type": "number", "required": False, "desc": "Fraction of data to sample (overrides n)"},
+        "random_state": {"type": "integer", "required": False, "desc": "Random seed for reproducibility"},
+    },
+    "describe_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "columns": {"type": "array", "required": False, "desc": "Columns to describe (omit for all numeric)"},
+    },
+    "correlate_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "method": {"type": "string", "required": False, "default": "pearson", "desc": "pearson|spearman|kendall"},
+        "columns": {"type": "array", "required": False, "desc": "Columns to correlate (omit for all numeric)"},
+    },
+    "detect_outliers": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "method": {"type": "string", "required": False, "default": "iqr", "desc": "iqr|zscore"},
+        "columns": {"type": "array", "required": False, "desc": "Columns to check"},
+        "threshold": {"type": "number", "required": False, "default": 1.5, "desc": "IQR multiplier or Z-score threshold"},
+    },
+    "freq_table": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "column": {"type": "string", "required": True, "desc": "Column to tabulate"},
+        "cross_column": {"type": "string", "required": False, "desc": "Optional second column for cross-tabulation"},
+        "normalize": {"type": "boolean", "required": False, "default": False, "desc": "Show proportions instead of counts"},
+    },
+    "time_series_stats": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "date_column": {"type": "string", "required": False, "desc": "Date column for ordering"},
+        "value_column": {"type": "string", "required": True, "desc": "Numeric column to analyze"},
+        "operations": {"type": "object", "required": False, "desc": "{rolling_window: N, diff, pct_change, cumsum, cumprod}"},
+    },
+    "audit_data": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "checks": {"type": "array", "required": True, "desc": "List of audit checks. Each: {label, column, function (sum|count|nunique|mean|min|max|std), expected, tolerance (optional), group_by (optional), group_value (optional)}"},
+    },
+    "validate_formula": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "checks": {"type": "array", "required": True, "desc": "List of formula checks. Each: {label, expression (pandas eval string), expected (default 0), tolerance (default 0.01)}"},
+    },
+    "check_consistency": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "key_column": {"type": "string", "required": True, "desc": "Grouping key (e.g. Produit)"},
+        "check_columns": {"type": "array", "required": True, "desc": "Columns to check for consistency within each group (e.g. Catégorie, Sous-Catégorie)"},
+        "aggregate_columns": {"type": "array", "required": False, "desc": "Numeric columns to sum/mean per group"},
+    },
+    "scan_anomalies": {
+        "headers": {"type": "array", "required": False, "desc": "Column headers"},
+        "rows": {"type": "array", "required": False, "desc": "Data rows"},
+        "data": {"type": "string", "required": False, "desc": "Filename to load data from"},
+        "zero_threshold": {"type": "number", "required": False, "default": 0.001, "desc": "Max absolute value to consider 'zero'"},
+        "null_threshold": {"type": "number", "required": False, "default": 0.05, "desc": "Max null rate before flagging"},
+        "outlier_threshold": {"type": "number", "required": False, "default": 3.0, "desc": "Z-score threshold for outliers"},
+        "discount_threshold": {"type": "number", "required": False, "default": 50, "desc": "Max percentage before flagging high discounts"},
+    },
+    "cross_validate": {
+        "source": {"type": "object", "required": True, "desc": "Source dataset spec: {headers, rows} or {data: filename}"},
+        "target": {"type": "object", "required": True, "desc": "Target dataset spec (summary/reference): {headers, rows} or {data: filename}"},
+        "key_column": {"type": "string", "required": True, "desc": "Common key column to join on (must exist in both)"},
+        "cross_checks": {"type": "array", "required": True, "desc": "List of cross-checks. Each: {label, source_column, target_column, function (sum|mean|count|nunique|min|max|std), tolerance (default 0.02)}"},
+    },
 }
 
 
@@ -409,11 +614,12 @@ BUILTIN_SCHEMAS = {
 
 TOOL_CATEGORIES = {
     "Read & Extract": ["read_presentation", "read_document", "read_workbook", "read_csv", "read_json", "read_yaml", "read_pdf", "file.read_text", "extract_content"],
-    "Generate & Write": ["create_presentation", "create_document", "create_workbook", "create_csv", "create_json", "create_yaml", "create_xml", "create_image", "create_svg", "create_qrcode", "create_plot", "create_pdf", "create_markdown", "create_html", "file.write_text"],
+    "Generate & Write": ["create_presentation", "create_document", "create_workbook", "create_csv", "create_json", "create_yaml", "create_xml", "create_image", "create_svg", "create_qrcode", "create_plot", "create_pdf", "create_markdown", "create_html", "file.write_text", "edit_workbook", "edit_document"],
+    "Data & Analysis": ["read_data", "inspect_data", "filter_data", "sort_data", "group_data", "join_data", "transform_data", "clean_data", "pivot_data", "sample_data", "describe_data", "correlate_data", "detect_outliers", "freq_table", "time_series_stats", "audit_data", "validate_formula", "check_consistency", "scan_anomalies", "cross_validate"],
     "Convert": ["convert_document"],
     "Web": ["web.fetch", "web.fetch_json", "web.search", "web.extract", "web.research"],
     "File Ops": ["file.list_dir", "file.copy", "file.move", "file.delete", "file.zip", "file.unzip", "file.glob"],
-    "Template": ["render_template", "render_file_template"],
+    "Template": ["render_template", "render_file_template", "compile_template", "discover_templates"],
     "Variables": ["var.set", "var.get", "var.export", "var.unset"],
     "Introspection": ["get_tool_info"],
 }

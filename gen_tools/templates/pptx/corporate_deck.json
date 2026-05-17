@@ -1,0 +1,13 @@
+{
+  "name": "corporate_deck",
+  "description": "Corporate presentation: title, agenda, content slides with tables, closing",
+  "format": "pptx",
+  "version": "1.0",
+  "theme": {"background_color": "#F8F9FA", "title_color": "#1F4E79", "body_color": "#2C3E50", "accent_color": "#2B579A", "font_name": "Calibri"},
+  "title_slide": {
+    "title": "{{title}}",
+    "subtitle": "{{subtitle}}"
+  },
+  "content_slides": "{{slides}}",
+  "chart_slides": "{{charts}}"
+}

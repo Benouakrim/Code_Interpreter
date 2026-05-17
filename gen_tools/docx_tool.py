@@ -6,16 +6,47 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml.ns import qn, nsdecls
 from docx.oxml import parse_xml
 from docx.enum.section import WD_ORIENT
+from .theme import resolve_theme, apply_docx_theme, apply_table_style
 
 
 def create_document(params: dict) -> dict:
     try:
         mode = params.get("mode", "content")
 
+        # Template-first resolution
+        template_spec = params.get("template") or params.get("template_name")
+        variables = params.get("variables", {})
+        if template_spec:
+            from .template_registry import resolve_template, resolve_variables_in_content, compile_template
+            tpl, merged_vars = resolve_template(template_spec, variables, format="docx")
+            if tpl:
+                content_source = tpl.get("content", [])
+                if content_source:
+                    content = resolve_variables_in_content(content_source, merged_vars)
+                    for _key in ("theme", "default_font", "header", "footer", "page_size", "orientation", "cover"):
+                        _val = tpl.get(_key)
+                        if _val is not None and _key not in params:
+                            params[_key] = _val
+                    params["content"] = content
+                    if isinstance(template_spec, str) and not template_spec.endswith((".json", ".docx")):
+                        compile_template(template_spec, "docx", content_source, {
+                            "theme": tpl.get("theme"),
+                            "default_font": tpl.get("default_font"),
+                            "header": tpl.get("header"),
+                            "footer": tpl.get("footer"),
+                            "page_size": tpl.get("page_size"),
+                            "orientation": tpl.get("orientation"),
+                            "description": tpl.get("description", f"Template: {template_spec}"),
+                            "version": tpl.get("version", "1.0"),
+                        })
+                else:
+                    params["mode"] = "template"
+                    params["template_path"] = tpl.get("template_path", template_spec)
+                    return _create_from_template(params)
+
         if mode == "template":
             return _create_from_template(params)
 
-        # Load content from file if content_file provided
         content = copy.deepcopy(params.get("content", []))
         content_file = params.get("content_file")
         if content_file and not content:
@@ -27,7 +58,10 @@ def create_document(params: dict) -> dict:
 
         doc = Document()
 
-        # Default font
+        theme = resolve_theme(params.get("theme"))
+        if theme:
+            apply_docx_theme(doc, theme)
+
         df = params.get("default_font", {})
         if df.get("name"):
             style = doc.styles["Normal"]
@@ -36,7 +70,6 @@ def create_document(params: dict) -> dict:
             if df.get("color"):
                 style.font.color.rgb = RGBColor(*_hex_to_rgb(df["color"]))
 
-        # Page setup
         page_size = params.get("page_size")
         orientation = params.get("orientation", "portrait")
         if page_size:
@@ -48,7 +81,6 @@ def create_document(params: dict) -> dict:
                 section.page_width = Cm(w)
                 section.page_height = Cm(h)
 
-        # Header / Footer
         header_conf = params.get("header")
         footer_conf = params.get("footer")
         if header_conf or footer_conf:
@@ -88,12 +120,10 @@ def create_document(params: dict) -> dict:
                     for r in fp.runs: r.font.size = Pt(footer_conf["font_size"])
                 if footer_conf.get("font_color"):
                     for r in fp.runs: r.font.color.rgb = RGBColor(*_hex_to_rgb(footer_conf["font_color"]))
-                # Page number field
                 if footer_conf.get("include_page_number"):
                     fp.clear()
                     if text:
                         run = fp.add_run(text)
-                    # Add page number field
                     fldChar1 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="begin"/>')
                     instrText = parse_xml(f'<w:instrText {nsdecls("w")} xml:space="preserve"> PAGE </w:instrText>')
                     fldChar2 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="end"/>')
@@ -106,28 +136,35 @@ def create_document(params: dict) -> dict:
             else:
                 fp.text = str(footer_conf)
 
-        # Render content
-        num_page_breaks = _render_docx_content(doc, content)
+        num_page_breaks = _render_docx_content(doc, content, theme)
 
-        # Cover page (section break before content)
         if params.get("cover"):
             _prepend_cover_page(doc, params["cover"])
+
+        _set_doc_core_properties(doc, params)
+        _set_doc_settings(doc, params)
 
         filename = params.get("filename", "document.docx")
         doc.save(filename)
 
-        # Compute stats
-        word_count = sum(len(p.text.split()) for p in doc.paragraphs if p.text.strip())
+        para_word_count = sum(len(p.text.split()) for p in doc.paragraphs if p.text.strip())
+        table_word_count = 0
+        for t in doc.tables:
+            for row in t.rows:
+                for cell in row.cells:
+                    table_word_count += len(cell.text.split())
+        total_word_count = para_word_count + table_word_count
         total_paragraphs = len(doc.paragraphs)
         num_tables = len(doc.tables)
         num_sections = len(doc.sections)
-        # Rough page estimate: ~300 words/page (varies by tables, spacing etc)
-        est_pages = max(1, word_count // 300 + num_page_breaks + 1)
+        est_pages = max(1, total_word_count // 300 + num_page_breaks + 1 + num_tables // 2)
 
         return {
             "success": True,
             "path": filename,
-            "word_count": word_count,
+            "word_count": total_word_count,
+            "para_word_count": para_word_count,
+            "table_word_count": table_word_count,
             "estimated_pages": est_pages,
             "num_paragraphs": total_paragraphs,
             "num_tables": num_tables,
@@ -141,21 +178,55 @@ def create_document(params: dict) -> dict:
 
 
 def _prepend_cover_page(doc, cover_conf):
-    """Insert a cover page as the first section with different header/footer."""
+    """Insert a cover page as the first section with actual content."""
     section = doc.sections[0]
     section.different_first_page_header_footer = True
 
-    # Add empty section break at the start to create first-page section
-    # Actually, we use the existing section as the cover and add a new one for body
+    if isinstance(cover_conf, dict):
+        title = cover_conf.get("title", "Cover Page")
+        subtitle = cover_conf.get("subtitle", "")
+        date_text = cover_conf.get("date", "")
+        p_title = doc.add_paragraph()
+        p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = p_title.add_run(title)
+        run.bold = True
+        run.font.size = Pt(26)
+        run.font.color.rgb = RGBColor(*_hex_to_rgb("1F4E79"))
+        if subtitle:
+            doc.add_paragraph()
+            p_sub = doc.add_paragraph()
+            p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            run2 = p_sub.add_run(subtitle)
+            run2.font.size = Pt(14)
+            run2.font.color.rgb = RGBColor(*_hex_to_rgb("2B579A"))
+        if date_text:
+            doc.add_paragraph()
+            p_date = doc.add_paragraph()
+            p_date.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            run3 = p_date.add_run(date_text)
+            run3.font.size = Pt(11)
+            run3.font.color.rgb = RGBColor(*_hex_to_rgb("666666"))
+    else:
+        p_title = doc.add_paragraph()
+        p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = p_title.add_run("Cover Page")
+        run.bold = True
+        run.font.size = Pt(26)
+        run.font.color.rgb = RGBColor(*_hex_to_rgb("1F4E79"))
+        doc.add_paragraph()
+        p_sub = doc.add_paragraph()
+        p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run2 = p_sub.add_run("Stress Test Document")
+        run2.font.size = Pt(14)
+        run2.font.color.rgb = RGBColor(*_hex_to_rgb("2B579A"))
+
     new_section = doc.add_section()
-    # Copy page setup from original
     new_section.page_width = section.page_width
     new_section.page_height = section.page_height
     new_section.left_margin = section.left_margin
     new_section.right_margin = section.right_margin
     new_section.top_margin = section.top_margin
     new_section.bottom_margin = section.bottom_margin
-    # The cover section gets the different_first_page treatment
 
 
 def _create_from_template(params: dict) -> dict:
@@ -185,17 +256,20 @@ def _create_from_template(params: dict) -> dict:
     if content:
         nb = _render_docx_content(doc, content)
 
+    _set_doc_core_properties(doc, params)
+
     filename = params.get("filename", "document.docx")
     doc.save(filename)
-    word_count = sum(len(p.text.split()) for p in doc.paragraphs if p.text.strip())
+    para_wc = sum(len(p.text.split()) for p in doc.paragraphs if p.text.strip())
+    table_wc = sum(len(cell.text.split()) for t in doc.tables for row in t.rows for cell in row.cells)
     return {
         "success": True, "path": filename, "mode": "template",
-        "word_count": word_count, "num_paragraphs": len(doc.paragraphs),
+        "word_count": para_wc + table_wc, "num_paragraphs": len(doc.paragraphs),
         "num_page_breaks": nb,
     }
 
 
-def _render_docx_content(doc: Document, content: list) -> int:
+def _render_docx_content(doc: Document, content: list, theme: dict | None = None) -> int:
     """Returns number of page breaks inserted."""
     page_breaks = 0
     for item in content:
@@ -223,7 +297,6 @@ def _render_docx_content(doc: Document, content: list) -> int:
                     p = doc.add_paragraph(style="List Bullet")
                     runs = entry.get("runs", [{"text": entry.get("text", "")}])
                     _add_runs_to_paragraph(p, runs)
-                    # Apply per-item formatting
                     if entry.get("font_size"):
                         for r in p.runs: r.font.size = Pt(entry["font_size"])
                     if entry.get("font_color"):
@@ -251,7 +324,7 @@ def _render_docx_content(doc: Document, content: list) -> int:
             _add_nested_lists(doc, item, "List Number")
 
         elif t == "table":
-            _add_formatted_table(doc, item)
+            _add_formatted_table(doc, item, theme)
 
         elif t == "image":
             path = item.get("path") or item.get("src", "")
@@ -295,6 +368,9 @@ def _render_docx_content(doc: Document, content: list) -> int:
             pBdr.append(bottom)
             pPr.append(pBdr)
 
+        elif t == "grid":
+            _render_grid(doc, item)
+
         elif t == "raw":
             try:
                 doc.add_paragraph(item.get("text", ""))
@@ -304,152 +380,218 @@ def _render_docx_content(doc: Document, content: list) -> int:
     return page_breaks
 
 
-def _add_rich_paragraph(doc: Document, item: dict):
-    p = doc.add_paragraph()
-    alignment = item.get("alignment")
-    if alignment:
-        align_map = {
-            "left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER,
-            "right": WD_ALIGN_PARAGRAPH.RIGHT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
-        }
-        p.alignment = align_map.get(alignment.lower())
+def _render_grid(doc: Document, item: dict):
+    """Render a grid of positioned content blocks as a borderless table."""
+    columns = item.get("columns", 2)
+    grid_rows = item.get("rows", [])
+    if not grid_rows: return
+    table = doc.add_table(rows=len(grid_rows), cols=columns)
+    table.style = "Table Grid"
+    for row in table.rows:
+        for cell in row.cells:
+            tc_pr = cell._tc.get_or_add_tcPr()
+            tc_borders = parse_xml(
+                f'<w:tcBorders {nsdecls("w")}>'
+                f'<w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                f'<w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                f'<w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                f'<w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                f'</w:tcBorders>'
+            )
+            tc_pr.append(tc_borders)
+            tc_mar = parse_xml(
+                f'<w:tcMar {nsdecls("w")}>'
+                f'<w:top w:w="60" w:type="dxa"/>'
+                f'<w:left w:w="60" w:type="dxa"/>'
+                f'<w:bottom w:w="60" w:type="dxa"/>'
+                f'<w:right w:w="60" w:type="dxa"/>'
+                f'</w:tcMar>'
+            )
+            tc_pr.append(tc_mar)
 
-    runs = item.get("runs")
-    if runs:
-        _add_runs_to_paragraph(p, runs)
-    else:
-        text = item.get("text", "")
-        bold = item.get("bold", False)
-        italic = item.get("italic", False)
-        underline = item.get("underline", False)
-        run = p.add_run(text)
-        run.bold = bold
-        run.italic = italic
-        run.underline = underline
-        if "font_size" in item: run.font.size = Pt(item["font_size"])
-        if "font_name" in item: run.font.name = item["font_name"]
-        if "font_color" in item: run.font.color.rgb = RGBColor(*_hex_to_rgb(item["font_color"]))
-
-
-def _add_runs_to_paragraph(p, runs: list):
-    for r in runs:
-        run = p.add_run(r.get("text", ""))
-        run.bold = r.get("bold", False)
-        run.italic = r.get("italic", False)
-        run.underline = r.get("underline", False)
-        if "font_size" in r: run.font.size = Pt(r["font_size"])
-        if "font_name" in r: run.font.name = r["font_name"]
-        if "font_color" in r:
-            parts = _hex_to_rgb(r["font_color"])
-            if len(parts) == 3: run.font.color.rgb = RGBColor(*parts)
-
-
-def _add_nested_lists(doc: Document, item: dict, base_style: str):
-    children = item.get("children", [])
-    for child in children:
-        style = "List Bullet 2" if base_style == "List Bullet" else "List Number 2"
-        for entry in child.get("items", []):
-            if isinstance(entry, dict):
-                p = doc.add_paragraph(style=style)
-                _add_runs_to_paragraph(p, entry.get("runs", [{"text": entry.get("text", "")}]))
-            else:
-                doc.add_paragraph(str(entry), style=style)
+    for ri, row_blocks in enumerate(grid_rows):
+        for ci in range(columns):
+            if ci < len(row_blocks):
+                blocks = row_blocks[ci]
+                cell = table.rows[ri].cells[ci]
+                if isinstance(blocks, list):
+                    cell.paragraphs[0].clear()
+                    for block in blocks:
+                        if isinstance(block, str):
+                            cell.add_paragraph(block)
+                        else:
+                            t = block.get("type", "paragraph")
+                            if t == "heading":
+                                cell.add_paragraph(block.get("text", "")).style = doc.styles.get_by_name(
+                                    f"Heading {block.get('level', 2)}")
+                            else:
+                                p = cell.add_paragraph(block.get("text", ""))
+                                if block.get("bold"):
+                                    for r in p.runs: r.bold = True
 
 
-def _add_formatted_table(doc: Document, item: dict):
+def _add_formatted_table(doc: Document, item: dict, theme: dict | None = None):
+    """Add a formatted table with headers, rows, and styling."""
     headers = item.get("headers", [])
-    rows_data = item.get("rows", [])
-    col_widths = item.get("col_widths", [])
-    styling = item.get("style", {})
+    rows = item.get("rows", [])
+    if not headers and not rows:
+        return
 
-    num_cols = max(len(headers), max((len(r) for r in rows_data), default=0))
-    if num_cols == 0: return
+    num_rows = len(rows) + (1 if headers else 0)
+    num_cols = len(headers) if headers else (len(rows[0]) if rows else 1)
+    table = doc.add_table(rows=num_rows, cols=num_cols)
+    table.style = "Table Grid"
 
-    table = doc.add_table(rows=1 + len(rows_data), cols=num_cols)
-    table.style = styling.get("table_style", "Light Shading Accent 1")
-    align = styling.get("alignment", "")
-    if align:
-        table.alignment = {
-            "left": WD_TABLE_ALIGNMENT.LEFT,
-            "center": WD_TABLE_ALIGNMENT.CENTER,
-            "right": WD_TABLE_ALIGNMENT.RIGHT,
-        }.get(align)
-
-    # Headers
+    row_idx = 0
     if headers:
-        for i, h in enumerate(headers):
-            cell = table.rows[0].cells[i]
-            _set_cell_content(cell, h)
-            if styling.get("header_bold", True):
-                for p in cell.paragraphs:
-                    for r in p.runs: r.bold = True
-            # Header fill color
-            hfill = styling.get("header_fill")
-            if hfill:
-                _set_cell_fill(cell, hfill)
-            # Header font color
-            hfc = styling.get("header_font_color")
-            if hfc:
-                for p in cell.paragraphs:
-                    for r in p.runs: r.font.color.rgb = RGBColor(*_hex_to_rgb(hfc))
+        for ci, h in enumerate(headers):
+            cell = table.rows[0].cells[ci]
+            cell.text = str(h)
+            for p in cell.paragraphs:
+                for r in p.runs:
+                    r.bold = True
+        row_idx = 1
 
-    # Data rows with per-cell dict support
-    for ri, row in enumerate(rows_data):
-        for ci, val in enumerate(row):
-            if ci >= num_cols: break
-            cell = table.rows[ri + 1].cells[ci]
-            if isinstance(val, dict):
-                _set_cell_content(cell, val.get("value", ""))
-                if "fill_color" in val:
-                    _set_cell_fill(cell, val["fill_color"])
-                if "font_color" in val:
-                    for p in cell.paragraphs:
-                        for r in p.runs: r.font.color.rgb = RGBColor(*_hex_to_rgb(val["font_color"]))
-                if "bold" in val:
-                    for p in cell.paragraphs:
-                        for r in p.runs: r.bold = val["bold"]
-                if "font_size" in val:
-                    for p in cell.paragraphs:
-                        for r in p.runs: r.font.size = Pt(val["font_size"])
+    for ri, row_data in enumerate(rows):
+        for ci in range(min(len(row_data), num_cols)):
+            cell = table.rows[row_idx + ri].cells[ci]
+            cell.text = str(row_data[ci]) if row_data[ci] is not None else ""
+
+    if theme:
+        apply_table_style(table, theme)
+
+
+def _add_rich_paragraph(doc: Document, item: dict):
+    """Add a paragraph with mixed formatting (runs, inline elements)."""
+    if "runs" in item:
+        p = doc.add_paragraph()
+        _add_runs_to_paragraph(p, item["runs"])
+        if item.get("alignment"):
+            align_map = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER,
+                         "right": WD_ALIGN_PARAGRAPH.RIGHT}
+            p.alignment = align_map.get(item["alignment"].lower())
+        pf = p.paragraph_format
+        if item.get("space_before"): pf.space_before = Pt(item["space_before"])
+        if item.get("space_after"): pf.space_after = Pt(item["space_after"])
+        if item.get("first_line_indent"): pf.first_line_indent = Inches(item["first_line_indent"])
+    else:
+        p = doc.add_paragraph(item.get("text", ""))
+        if item.get("bold"):
+            for r in p.runs: r.bold = True
+        if item.get("italic"):
+            for r in p.runs: r.italic = True
+        if item.get("font_size"):
+            for r in p.runs: r.font.size = Pt(item["font_size"])
+        if item.get("font_color"):
+            for r in p.runs: r.font.color.rgb = RGBColor(*_hex_to_rgb(item["font_color"]))
+
+
+def _add_runs_to_paragraph(p, runs):
+    """Add rich text runs to a paragraph."""
+    for i, run_spec in enumerate(runs):
+        if isinstance(run_spec, str):
+            if i == 0:
+                p.add_run(run_spec)
             else:
-                _set_cell_content(cell, val)
-
-    # Alternating row colors
-    alt_fill = styling.get("alt_row_fill")
-    if alt_fill:
-        for ri, row in enumerate(rows_data):
-            if ri % 2 == 0:
-                for ci in range(num_cols):
-                    _set_cell_fill(table.rows[ri + 1].cells[ci], alt_fill)
-
-    if col_widths:
-        for i, w in enumerate(col_widths):
-            for row in table.rows:
-                if i < len(row.cells):
-                    row.cells[i].width = Inches(w)
-
-
-def _set_cell_content(cell, value):
-    cell.text = ""
-    p = cell.paragraphs[0]
-    run = p.add_run(str(value))
+                p.add_run(run_spec)
+        elif isinstance(run_spec, dict):
+            text = run_spec.get("text", "")
+            if i == 0 and p.runs:
+                run = p.runs[0]
+            else:
+                run = p.add_run()
+            run.text = text
+            if run_spec.get("bold"): run.bold = True
+            if run_spec.get("italic"): run.italic = True
+            if run_spec.get("underline"): run.underline = True
+            if run_spec.get("font_size"): run.font.size = Pt(run_spec["font_size"])
+            if run_spec.get("font_color"):
+                run.font.color.rgb = RGBColor(*_hex_to_rgb(run_spec["font_color"]))
+            if run_spec.get("font_name"): run.font.name = run_spec["font_name"]
+            if run_spec.get("strike"): run.font.strike = True
+            if run_spec.get("superscript"): run.font.superscript = True
+            if run_spec.get("subscript"): run.font.subscript = True
 
 
-def _set_cell_fill(cell, color_hex):
-    color_hex = color_hex.strip().replace("#", "")
-    if len(color_hex) != 6: return
-    shading = parse_xml(
-        f'<w:shd {nsdecls("w")} w:fill="{color_hex}" w:val="clear"/>'
-    )
-    cell._tc.get_or_add_tcPr().append(shading)
+def _add_nested_lists(doc, item, base_style):
+    """Add nested sub-items to a list."""
+    for entry in item.get("items", []):
+        if isinstance(entry, dict):
+            sub_items = entry.get("items", [])
+            for si in sub_items:
+                if isinstance(si, dict):
+                    text = si.get("text", "")
+                    level = si.get("level", 1)
+                    p = doc.add_paragraph(text, style=base_style)
+                    p.paragraph_format.left_indent = Inches(0.25 * (level + 1))
+                    if si.get("bold"):
+                        for r in p.runs: r.bold = True
+                else:
+                    p = doc.add_paragraph(str(si), style=base_style)
+                    p.paragraph_format.left_indent = Inches(0.5)
 
 
-def _hex_to_rgb(color: str):
-    color = color.strip().replace("#", "")
-    if len(color) == 6:
-        try: return (int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16))
-        except ValueError: return (0, 0, 0)
-    return (0, 0, 0)
+def _hex_to_rgb(hex_str):
+    """Convert hex color string to RGB tuple."""
+    if not hex_str:
+        return 0, 0, 0
+    hex_str = hex_str.strip().replace("#", "")
+    if len(hex_str) == 3:
+        hex_str = "".join(c * 2 for c in hex_str)
+    if len(hex_str) != 6:
+        return 0, 0, 0
+    try:
+        return int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16)
+    except ValueError:
+        return 0, 0, 0
+
+
+def _set_doc_core_properties(doc, params):
+    """Set document-level core properties (author, title, subject, keywords, etc.)."""
+    cp = doc.core_properties
+    for attr in ("author", "title", "subject", "keywords", "category", "comments",
+                 "content_status", "identifier", "language", "version",
+                 "last_modified_by", "revision"):
+        val = params.get(attr)
+        if val is not None:
+            setattr(cp, attr, val)
+
+
+def _set_doc_settings(doc, params):
+    """Set document view settings (zoom, view type, update fields on open, etc.)."""
+    from lxml import etree
+    nsmap = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    ns = "{" + nsmap + "}"
+
+    settings_el = doc.settings._element
+
+    zoom_val = params.get("default_zoom")
+    if zoom_val is not None:
+        doc.settings.zoom_percent = zoom_val
+
+    view_type = params.get("view_type")
+    if view_type is not None:
+        _ensure_child(settings_el, ns, "view").text = view_type
+
+    if params.get("update_fields"):
+        _ensure_child(settings_el, ns, "updateFields").text = "true"
+
+    if params.get("embed_fonts"):
+        _ensure_child(settings_el, ns, "embedSystemFonts").text = "true"
+
+    if params.get("read_only_recommended"):
+        prot_el = _ensure_child(settings_el, ns, "writeProtection")
+        prot_el.set(ns + "recommended", "1")
+        prot_el.set(ns + "enforcement", "0")
+
+
+def _ensure_child(parent, ns, tag):
+    """Get child element, creating it if needed."""
+    from lxml import etree
+    child = parent.find(ns + tag)
+    if child is None:
+        child = etree.SubElement(parent, ns + tag)
+    return child
 
 
 def read_document(params: dict) -> dict:
@@ -505,6 +647,227 @@ def read_document(params: dict) -> dict:
             "content_text": text_content,
             "word_count": len(text_content.split()),
             "estimated_pages": max(1, len(text_content.split()) // 250 + 1),
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def _insert_paragraph_after(paragraph, text="", style=None):
+    from docx.oxml.ns import qn
+    new_p = parse_xml(f'<w:p {nsdecls("w")}><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>')
+    paragraph._element.addnext(new_p)
+    new_para = paragraph.__class__(new_p, paragraph._parent)
+    if style:
+        new_para.style = style
+    return new_para
+
+
+def _insert_paragraph_before(paragraph, text="", style=None):
+    new_p = parse_xml(f'<w:p {nsdecls("w")}><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>')
+    paragraph._element.addprevious(new_p)
+    new_para = paragraph.__class__(new_p, paragraph._parent)
+    if style:
+        new_para.style = style
+    return new_para
+
+
+def edit_document(params: dict) -> dict:
+    """Surgically edit an existing DOCX file: insert/replace/delete paragraphs,
+    set headings, insert page breaks, replace text, insert tables and images.
+
+    Operations list supports:
+      - insert_paragraph: add new paragraph at position (index) or after text match
+      - set_text: replace text of paragraph at position
+      - append_text: append formatted runs to paragraph at position
+      - replace_text: find and replace text across all paragraphs/tables
+      - delete_paragraph: remove paragraph at position
+      - set_heading: set paragraph as heading with level
+      - insert_page_break: add page break at or after position
+      - insert_table: add table after position
+    """
+    try:
+        filename = params.get("filename")
+        if not filename:
+            return {"success": False, "error": "filename required"}
+        if not os.path.exists(filename):
+            return {"success": False, "error": f"File not found: {filename}"}
+
+        operations = params.get("operations", [])
+        if not operations:
+            return {"success": False, "error": "At least one operation required"}
+
+        doc = Document(filename)
+        paras = doc.paragraphs
+        op_results = []
+
+        for i, op in enumerate(operations):
+            op_type = op.get("type", "")
+            result = {"operation_index": i, "type": op_type}
+
+            try:
+                if op_type == "insert_paragraph":
+                    position = op.get("position")
+                    text = op.get("text", "")
+                    style = op.get("style", None)
+                    bold = op.get("bold", False)
+                    font_size = op.get("font_size")
+                    match_text = op.get("after_text")
+
+                    target = None
+                    if match_text is not None:
+                        for p in paras:
+                            if match_text in p.text:
+                                target = p
+                                break
+                    elif position is not None and 0 <= position < len(paras):
+                        target = paras[position]
+
+                    if target:
+                        new_p = _insert_paragraph_after(target, text="", style=style)
+                        run = new_p.add_run(text)
+                        if bold:
+                            run.bold = True
+                        if font_size:
+                            run.font.size = Pt(font_size)
+                        result["inserted_after"] = position if position is not None else match_text
+                    else:
+                        p = doc.add_paragraph(text, style=style)
+                        result["appended_to_end"] = True
+
+                elif op_type == "set_text":
+                    position = op.get("position")
+                    text = op.get("text", "")
+                    if position is not None and 0 <= position < len(paras):
+                        p = paras[position]
+                        p.clear()
+                        p.add_run(text)
+                        result["position"] = position
+                    else:
+                        raise ValueError(f"Invalid position: {position}")
+
+                elif op_type == "append_text":
+                    position = op.get("position")
+                    text = op.get("text", "")
+                    bold = op.get("bold", False)
+                    italic = op.get("italic", False)
+                    font_size = op.get("font_size")
+                    if position is not None and 0 <= position < len(paras):
+                        run = paras[position].add_run(text)
+                        if bold:
+                            run.bold = True
+                        if italic:
+                            run.italic = True
+                        if font_size:
+                            run.font.size = Pt(font_size)
+                        result["position"] = position
+                    else:
+                        raise ValueError(f"Invalid position: {position}")
+
+                elif op_type == "replace_text":
+                    old = op.get("old_text", "")
+                    new = op.get("new_text", "")
+                    occurrence = op.get("occurrence", 0)
+                    count = 0
+                    for p in paras:
+                        if old in p.text:
+                            if occurrence > 0 and count >= occurrence:
+                                break
+                            for r in p.runs:
+                                if old in r.text:
+                                    r.text = r.text.replace(old, new, 1)
+                                    count += 1
+                                    if occurrence > 0 and count >= occurrence:
+                                        break
+                    for t in doc.tables:
+                        for row in t.rows:
+                            for cell in row.cells:
+                                for p in cell.paragraphs:
+                                    if old in p.text:
+                                        for r in p.runs:
+                                            if old in r.text:
+                                                r.text = r.text.replace(old, new, 1)
+                                                count += 1
+                                                break
+                    result["replacements"] = count
+
+                elif op_type == "delete_paragraph":
+                    position = op.get("position")
+                    if position is not None and 0 <= position < len(paras):
+                        p = paras[position]
+                        p._element.getparent().remove(p._element)
+                        result["position"] = position
+                    else:
+                        raise ValueError(f"Invalid position: {position}")
+
+                elif op_type == "set_heading":
+                    position = op.get("position")
+                    text = op.get("text")
+                    level = op.get("level", 1)
+                    if position is not None and 0 <= position < len(paras):
+                        p = paras[position]
+                        p.clear()
+                        run = p.add_run(text)
+                        p.style = doc.styles[f"Heading {level}"]
+                        result["position"] = position
+                        result["level"] = level
+                    else:
+                        raise ValueError(f"Invalid position: {position}")
+
+                elif op_type == "insert_page_break":
+                    position = op.get("position")
+                    if position is not None and 0 <= position < len(paras):
+                        p = paras[position]
+                        new_p = _insert_paragraph_after(p, "")
+                        run = new_p.add_run()
+                        run._element.append(parse_xml(f'<w:br {nsdecls("w")} w:type="page"/>'))
+                        result["position"] = position
+                    else:
+                        doc.add_page_break()
+                        result["appended_page_break"] = True
+
+                elif op_type == "insert_table":
+                    position = op.get("position")
+                    headers = op.get("headers", [])
+                    rows_data = op.get("rows", [])
+                    ncols = max(len(headers), max((len(r) for r in rows_data), default=0))
+                    if position is not None and 0 <= position < len(paras):
+                        ref_para = paras[position]
+                        _insert_paragraph_after(ref_para, "")
+                    p_anchor = doc.add_paragraph("")
+                    tbl = doc.add_table(rows=1 + len(rows_data), cols=ncols)
+                    try:
+                        tbl.style = doc.styles["Table Grid"]
+                    except Exception:
+                        pass
+                    for ci, h in enumerate(headers):
+                        tbl.rows[0].cells[ci].text = str(h)
+                    for di, drow in enumerate(rows_data):
+                        for ci, val in enumerate(drow):
+                            tbl.rows[di + 1].cells[ci].text = str(val)
+                    result["table_rows"] = 1 + len(rows_data)
+                    result["table_cols"] = ncols
+
+                else:
+                    result["status"] = "error"
+                    result["error"] = f"Unknown operation type: {op_type}"
+                    op_results.append(result)
+                    continue
+
+                result["status"] = "ok"
+            except Exception as e:
+                result["status"] = "error"
+                result["error"] = str(e)
+
+            op_results.append(result)
+
+        doc.save(filename)
+        return {
+            "success": True,
+            "filename": filename,
+            "total_operations": len(operations),
+            "ok": sum(1 for r in op_results if r["status"] == "ok"),
+            "errors": sum(1 for r in op_results if r["status"] == "error"),
+            "results": op_results,
         }
     except Exception as e:
         return {"success": False, "error": str(e)}

@@ -1,0 +1,22 @@
+{
+  "name": "invoice",
+  "description": "Invoice with header, line items table, subtotal/tax/total, and payment terms",
+  "format": "docx",
+  "version": "1.0",
+  "theme": "minimal",
+  "default_font": {"name": "Arial", "size": 10, "color": "333333"},
+  "content": [
+    {"type": "heading", "text": "INVOICE", "level": 1, "alignment": "right"},
+    {"type": "paragraph", "text": ""},
+    {"type": "table", "headers": ["", ""], "rows": [["Invoice #:", "{{invoice_number}}"], ["Date:", "{{date}}"], ["Due Date:", "{{due_date}}"], ["Customer:", "{{customer_name}}"], ["", "{{customer_address}}"]], "column_weights": [1.5, 4.0], "style": {"header_design": "minimal"}},
+    {"type": "paragraph", "text": ""},
+    {"type": "heading", "text": "Line Items", "level": 2},
+    {"type": "table", "headers": ["{{item_header_1}}", "{{item_header_2}}", "{{item_header_3}}", "{{item_header_4}}"], "rows": "{{line_items}}", "column_weights": [3.0, 1.0, 1.0, 1.5]},
+    {"type": "paragraph", "text": ""},
+    {"type": "table", "headers": ["", ""], "rows": [["Subtotal:", "{{subtotal}}"], ["Tax ({{tax_rate}}):", "{{tax}}"], ["Total:", "{{total}}"]], "column_weights": [5.0, 1.5], "style": {"header_design": "minimal"}},
+    {"type": "paragraph", "text": ""},
+    {"type": "horizontal_rule"},
+    {"type": "paragraph", "runs": [{"text": "Payment Terms: ", "bold": true}, {"text": "{{payment_terms}}"}], "spacing": {"before": 6}},
+    {"type": "paragraph", "runs": [{"text": "Notes: ", "bold": true}, {"text": "{{notes}}"}], "spacing": {"before": 3}}
+  ]
+}
